@@ -84,6 +84,14 @@ dotnet build
 lyrics-service/LyricIsland.LyricsService/bin/Debug/net10.0/LyricIsland.LyricsService
 ```
 
+如果本机只装了 CommandLineTools（没有 Xcode），新的 macOS SDK 里 SwiftUI 宏依赖
+Xcode 的插件，`swift build` 会报 `SwiftUIMacros ... plugin not found`。改用装机时
+留下的旧 SDK 即可：
+
+```bash
+SWIFT_SDK=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk ./scripts/build_dmg.sh
+```
+
 ## 打包
 
 生成可分发的 `.app`：

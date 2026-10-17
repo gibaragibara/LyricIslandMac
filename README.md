@@ -85,6 +85,14 @@ Default helper path while developing (bundled helpers are preferred in packaged 
 lyrics-service/LyricIsland.LyricsService/bin/Debug/net10.0/LyricIsland.LyricsService
 ```
 
+With CommandLineTools only (no Xcode), recent macOS SDKs need Xcode's SwiftUI macro
+plugin and `swift build` fails with `SwiftUIMacros ... plugin not found`. Point the
+build at an older SDK that is still installed:
+
+```bash
+SWIFT_SDK=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk ./scripts/build_dmg.sh
+```
+
 ## Packaging
 
 Build a distributable `.app` bundle:

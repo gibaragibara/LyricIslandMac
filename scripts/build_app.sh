@@ -14,11 +14,27 @@ RESOURCES_DIR="$CONTENTS_DIR/Resources"
 HELPER_SOURCE_DIR="$ROOT_DIR/lyrics-service/LyricIsland.LyricsService/bin/$DOTNET_CONFIGURATION/$TARGET_FRAMEWORK"
 HELPER_TARGET_DIR="$RESOURCES_DIR/LyricsService"
 
+# Optional SwiftPM overrides.
+#   SWIFT_SDK           e.g. /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
+#                       needed when the default SDK's SwiftUI macros require Xcode.
+#   SWIFT_BUILD_FLAGS   extra `swift build` flags, e.g. "--disable-sandbox"
+SWIFT_ARGS=()
+if [[ -n "${SWIFT_SDK:-}" ]]; then
+  SWIFT_ARGS+=(--sdk "$SWIFT_SDK")
+fi
+if [[ -n "${SWIFT_BUILD_FLAGS:-}" ]]; then
+  # Intentional word splitting: this is a list of flags.
+  # shellcheck disable=SC2206
+  SWIFT_ARGS+=($SWIFT_BUILD_FLAGS)
+fi
+
 mkdir -p "$DIST_DIR"
 
 echo "==> Building Swift app ($CONFIGURATION)"
-swift build -c "$CONFIGURATION" --package-path "$ROOT_DIR" --product "$APP_NAME"
-SWIFT_BIN_DIR="$(swift build -c "$CONFIGURATION" --package-path "$ROOT_DIR" --show-bin-path)"
+swift build -c "$CONFIGURATION" --package-path "$ROOT_DIR" --product "$APP_NAME" \
+  ${SWIFT_ARGS[@]+"${SWIFT_ARGS[@]}"}
+SWIFT_BIN_DIR="$(swift build -c "$CONFIGURATION" --package-path "$ROOT_DIR" --show-bin-path \
+  ${SWIFT_ARGS[@]+"${SWIFT_ARGS[@]}"})"
 SWIFT_EXECUTABLE="$SWIFT_BIN_DIR/$APP_NAME"
 
 if [[ ! -f "$SWIFT_EXECUTABLE" ]]; then
