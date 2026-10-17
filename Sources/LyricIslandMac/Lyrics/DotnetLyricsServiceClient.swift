@@ -15,6 +15,7 @@ actor DotnetLyricsServiceClient {
     func fetchLyrics(
         for track: TrackInfo,
         sources: [LyricsSource],
+        searchVariants: [TrackSearchVariant] = [],
         spotifyAccessToken: String?,
         spotifySpDc: String?
     ) async throws -> LyricsPayload {
@@ -34,7 +35,8 @@ actor DotnetLyricsServiceClient {
             track: track,
             sources: sources,
             spotifyAccessToken: spotifyAccessToken,
-            spotifySpDc: spotifySpDc
+            spotifySpDc: spotifySpDc,
+            searchVariants: searchVariants.isEmpty ? nil : searchVariants
         )
         let requestData = try encoder.encode(request)
 

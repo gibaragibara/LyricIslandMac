@@ -163,6 +163,10 @@ final class AppModel: ObservableObject {
 
     private let overlayController = OverlayPanelController()
     private let spotifyClient: SpotifyPlaybackClient
+    private let spotifastClient = SpotifastPlaybackClient()
+    private let trackSearchResolver = TrackSearchResolver()
+    // True while the playback state comes from spotifast, which is read every second.
+    private var playbackSourceIsSpotifast = false
     private let spotifyOAuthClient = SpotifyOAuthClient()
     private var ticker: Timer?
     private var started = false
@@ -200,6 +204,11 @@ final class AppModel: ObservableObject {
     private static let playbackNetworkSyncIntervalTicksWhenPaused: Int = max(
         1,
         Int((8.0 / localTickIntervalSeconds).rounded())
+    )
+    /// spotifast answers from a local snapshot, so it is read once per second.
+    private static let spotifastSyncIntervalTicks: Int = max(
+        1,
+        Int((1.0 / localTickIntervalSeconds).rounded())
     )
 
     init(
@@ -241,14 +250,9 @@ final class AppModel: ObservableObject {
         nextLine = nil
         overlayAllowedByUser = true
         applyOverlayVisibilityPolicy()
-        Task { @MainActor in
-            do {
-                _ = try await ensureSpotifyAccessToken(forceRefresh: false)
-                refreshPlayback()
-            } catch {
-                statusText = "请先填写 Spotify Client ID，并完成网页登录授权。"
-            }
-        }
+        // spotifast needs no Spotify authorization, so read playback right away.
+        // The Web API path reports a missing authorization when it is used.
+        refreshPlayback()
         let timer = Timer(timeInterval: Self.localTickIntervalSeconds, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.tick()
@@ -280,44 +284,35 @@ final class AppModel: ObservableObject {
         let client = spotifyClient
         Task { @MainActor in
             defer { isPlaybackRefreshInFlight = false }
+
+            // spotifast wins whenever it has a track, playing or paused. Its answer
+            // is local and needs no Spotify authorization.
+            let localStartedAt = Date()
+            if let local = await fetchSpotifastPlayback() {
+                playbackSourceIsSpotifast = true
+                applyFetchedPlayback(
+                    local,
+                    requestStartedAt: localStartedAt,
+                    responseReceivedAt: Date(),
+                    sourceName: "spotifast",
+                    token: nil
+                )
+                return
+            }
+
+            // spotifast is stopped, closed, or not installed: use the Web API as before.
+            playbackSourceIsSpotifast = false
             do {
                 let token = try await ensureSpotifyAccessToken(forceRefresh: false)
                 let requestStartedAt = Date()
                 let snapshot = try await client.currentPlayback(accessToken: token)
-                let responseReceivedAt = Date()
-                let snapshotEvaluatedAt = Date(
-                    timeIntervalSince1970: (requestStartedAt.timeIntervalSince1970 + responseReceivedAt.timeIntervalSince1970) / 2
+                applyFetchedPlayback(
+                    snapshot,
+                    requestStartedAt: requestStartedAt,
+                    responseReceivedAt: Date(),
+                    sourceName: "Spotify",
+                    token: token
                 )
-                let trackChanged = playback.track.id != snapshot.track.id
-                applyPlaybackSnapshot(snapshot, evaluatedAt: snapshotEvaluatedAt)
-                if trackChanged {
-                    cancelLyricsFetch()
-                    if let cached = lyricsCache.get(snapshot.track.id) {
-                        lyricsPayload = cached
-                        currentLine = nil
-                        nextLine = nil
-                        lastLyricsTrackID = snapshot.track.id
-                        statusText = "歌词已从缓存加载（来源：\(cached.source.displayName)）"
-                    } else {
-                        lyricsPayload = nil
-                        currentLine = nil
-                        nextLine = nil
-                    }
-                }
-                updateLyricCursor()
-                applyOverlayVisibilityPolicy()
-                refreshOverlayIfNeeded()
-                if trackChanged || lyricsPayload == nil {
-                    if lyricsPayload == nil {
-                        statusText = "Spotify 播放状态已同步，正在加载歌词"
-                    }
-                    fetchLyricsFromHelper(autoTriggered: true)
-                } else {
-                    statusText = "Spotify 播放状态已同步"
-                }
-                if trackChanged, let artistID = snapshot.primaryArtistID {
-                    fetchArtistArtwork(token: token, artistID: artistID, trackID: snapshot.track.id)
-                }
             } catch SpotifyPlaybackError.noActiveDevice {
                 if playback.isPlaying {
                     var paused = playback
@@ -326,9 +321,61 @@ final class AppModel: ObservableObject {
                     applyOverlayVisibilityPolicy()
                 }
                 statusText = "当前没有 Spotify 播放会话"
+            } catch SpotifyAuthError.missingRefreshToken {
+                statusText = "请先填写 Spotify Client ID，并完成网页登录授权。"
             } catch {
                 statusText = "Spotify 同步失败: \(error.localizedDescription)"
             }
+        }
+    }
+
+    /// The track spotifast is playing or has paused. `nil` when it has none, or
+    /// when it cannot be read (not installed, not running, or not answering).
+    private func fetchSpotifastPlayback() async -> PlaybackSnapshot? {
+        try? await spotifastClient.currentPlayback()
+    }
+
+    /// Applies one playback reading: loads lyrics when the track changes, updates
+    /// the overlay, and fetches artist artwork only when a Spotify token exists.
+    private func applyFetchedPlayback(
+        _ snapshot: PlaybackSnapshot,
+        requestStartedAt: Date,
+        responseReceivedAt: Date,
+        sourceName: String,
+        token: String?
+    ) {
+        let snapshotEvaluatedAt = Date(
+            timeIntervalSince1970: (requestStartedAt.timeIntervalSince1970 + responseReceivedAt.timeIntervalSince1970) / 2
+        )
+        let trackChanged = playback.track.id != snapshot.track.id
+        applyPlaybackSnapshot(snapshot, evaluatedAt: snapshotEvaluatedAt)
+        if trackChanged {
+            cancelLyricsFetch()
+            if let cached = lyricsCache.get(snapshot.track.id) {
+                lyricsPayload = cached
+                currentLine = nil
+                nextLine = nil
+                lastLyricsTrackID = snapshot.track.id
+                statusText = "歌词已从缓存加载（来源：\(cached.source.displayName)）"
+            } else {
+                lyricsPayload = nil
+                currentLine = nil
+                nextLine = nil
+            }
+        }
+        updateLyricCursor()
+        applyOverlayVisibilityPolicy()
+        refreshOverlayIfNeeded()
+        if trackChanged || lyricsPayload == nil {
+            if lyricsPayload == nil {
+                statusText = "\(sourceName) 播放状态已同步，正在加载歌词"
+            }
+            fetchLyricsFromHelper(autoTriggered: true)
+        } else {
+            statusText = "\(sourceName) 播放状态已同步"
+        }
+        if trackChanged, let token, let artistID = snapshot.primaryArtistID {
+            fetchArtistArtwork(token: token, artistID: artistID, trackID: snapshot.track.id)
         }
     }
 
@@ -369,6 +416,13 @@ final class AppModel: ObservableObject {
                 }
             }
             let client = DotnetLyricsServiceClient(executablePath: path)
+            // Spotify renders CJK titles in Latin script in some markets, so the
+            // helper also gets the native title when one can be resolved.
+            let variants = await self.trackSearchResolver.variants(for: track)
+            guard !Task.isCancelled, self.lyricsFetchGeneration == requestGeneration else { return }
+            if let native = variants.first, native.title != track.title {
+                Self.klog("nativeTitle: \"\(track.title)\" -> \"\(native.title)\" / \"\(native.artists)\"")
+            }
             let token = try? await self.ensureSpotifyAccessToken(forceRefresh: false)
             guard !Task.isCancelled, self.lyricsFetchGeneration == requestGeneration else { return }
 
@@ -376,6 +430,7 @@ final class AppModel: ObservableObject {
                 let payload = try await client.fetchLyrics(
                     for: track,
                     sources: sources,
+                    searchVariants: variants,
                     spotifyAccessToken: token,
                     spotifySpDc: self.spotifySpDc
                 )
@@ -470,9 +525,14 @@ final class AppModel: ObservableObject {
     private func tick() {
         updateLocalPlaybackProgress()
         ticksSinceNetworkSync += 1
-        let syncInterval = playback.isPlaying
-            ? Self.playbackNetworkSyncIntervalTicks
-            : Self.playbackNetworkSyncIntervalTicksWhenPaused
+        let syncInterval: Int
+        if playbackSourceIsSpotifast {
+            syncInterval = Self.spotifastSyncIntervalTicks
+        } else {
+            syncInterval = playback.isPlaying
+                ? Self.playbackNetworkSyncIntervalTicks
+                : Self.playbackNetworkSyncIntervalTicksWhenPaused
+        }
         if ticksSinceNetworkSync >= syncInterval {
             ticksSinceNetworkSync = 0
             refreshPlayback()

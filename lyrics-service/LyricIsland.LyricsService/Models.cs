@@ -35,6 +35,19 @@ public sealed record LyricsServiceRequest(
     [property: JsonPropertyName("sources")] List<string> Sources,
     [property: JsonPropertyName("spotifyAccessToken")] string? SpotifyAccessToken,
     [property: JsonPropertyName("spotifySpDc")] string? SpotifySpDc
+)
+{
+    /// <summary>
+    /// Extra title/artist spellings to search, most promising first. The app
+    /// recovers the script-native title when Spotify reports a romanized one.
+    /// </summary>
+    [JsonPropertyName("searchVariants")]
+    public List<SearchVariant>? SearchVariants { get; init; }
+}
+
+public sealed record SearchVariant(
+    [property: JsonPropertyName("title")] string Title,
+    [property: JsonPropertyName("artists")] string Artists
 );
 
 public sealed record LyricsServiceResponse(

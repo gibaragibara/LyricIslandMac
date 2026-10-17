@@ -11,19 +11,30 @@ public static class LyricProviderFacade
     private sealed record SourceCandidate(string Source, ISearchResult SearchResult);
     private sealed record ParsedLyricsResult(LyricsData Main, LyricsData? Translation);
     private sealed record ConvertedLyrics(List<LyricLine> Lines);
+    private sealed record SourceMatch(
+        TrackMultiArtistMetadata Variant,
+        ISearchResult SearchResult,
+        CompareHelper.MatchType MatchType
+    );
+
+    /// <summary>
+    /// Lowest catalog match that is good enough to fetch lyrics for. A romanized
+    /// title otherwise matches "same artist, different song" entries, which used
+    /// to show lyrics for the wrong track.
+    /// </summary>
+    private const CompareHelper.MatchType MinimumMatchType = CompareHelper.MatchType.Low;
+
+    /// <summary>
+    /// How many distinct matches to fetch before giving up on a source. Two is
+    /// enough to fall back from a native-title hit to the reported title.
+    /// </summary>
+    private const int MaximumLyricsFetchAttempts = 2;
 
     public static async Task<LyricsPayload> SearchAndResolveAsync(LyricsServiceRequest request)
     {
         ConfigureSpotifyProvider(request);
         var normalizedSources = NormalizeSources(request.Sources);
-
-        var track = new TrackMultiArtistMetadata
-        {
-            Title = request.Track.Title,
-            Artists = SplitArtists(request.Track.Artists),
-            Album = request.Track.Album,
-            DurationMs = request.Track.DurationMs,
-        };
+        var variants = BuildSearchVariants(request);
 
         foreach (var source in normalizedSources)
         {
@@ -31,7 +42,7 @@ public static class LyricProviderFacade
             {
                 // Request order is the user-visible source policy: only fall
                 // back after the earlier source has no usable lyric payload.
-                var payload = await TryResolveSourceAsync(source, request, track);
+                var payload = await TryResolveSourceAsync(source, request, variants);
                 if (payload is not null)
                 {
                     return payload;
@@ -49,15 +60,16 @@ public static class LyricProviderFacade
     private static async Task<LyricsPayload?> TryResolveSourceAsync(
         string source,
         LyricsServiceRequest request,
-        TrackMultiArtistMetadata track
+        IReadOnlyList<TrackMultiArtistMetadata> variants
     )
     {
+        var primaryVariant = variants.Count > 0 ? variants[0] : null;
         if (source == "spotify")
         {
             var direct = await TryFetchSpotifyDirectAsync(request.Track);
             if (direct?.Lines is { Count: > 0 })
             {
-                var converted = ConvertLines(direct.Lines, null, track);
+                var converted = ConvertLines(direct.Lines, null, primaryVariant);
                 if (converted.Lines.Count > 0)
                 {
                     return new LyricsPayload("spotify", request.Track, converted.Lines);
@@ -71,22 +83,88 @@ public static class LyricProviderFacade
             return null;
         }
 
-        var result = await searcher.SearchForResult(track, CompareHelper.MatchType.VeryLow);
-        if (result is null)
+        // Search every spelling (native title first) and keep the best hit. The
+        // native spelling usually scores far above the romanized one, so a
+        // confident hit short-circuits the remaining spellings.
+        var matches = new List<SourceMatch>();
+        foreach (var variant in variants)
         {
-            return null;
+            var result = await searcher.SearchForResult(variant, MinimumMatchType);
+            if (result?.MatchType is not { } matchType || matchType < MinimumMatchType)
+            {
+                continue;
+            }
+
+            matches.Add(new SourceMatch(variant, result, matchType));
+            if (matchType >= CompareHelper.MatchType.High)
+            {
+                break;
+            }
         }
 
-        var parsed = await TryFetchAndParseAsync(new SourceCandidate(source, result));
-        if (parsed is null || parsed.Main.Lines is not { Count: > 0 })
+        foreach (var match in matches
+                     .OrderByDescending(m => (int)m.MatchType)
+                     .Take(MaximumLyricsFetchAttempts))
         {
-            return null;
+            var parsed = await TryFetchAndParseAsync(new SourceCandidate(source, match.SearchResult));
+            if (parsed?.Main.Lines is not { Count: > 0 })
+            {
+                continue;
+            }
+
+            var convertedResult = ConvertLines(parsed.Main.Lines, parsed.Translation?.Lines, match.Variant);
+            if (convertedResult.Lines.Count > 0)
+            {
+                return new LyricsPayload(source, request.Track, convertedResult.Lines);
+            }
         }
 
-        var convertedResult = ConvertLines(parsed.Main.Lines, parsed.Translation?.Lines, track);
-        return convertedResult.Lines.Count > 0
-            ? new LyricsPayload(source, request.Track, convertedResult.Lines)
-            : null;
+        return null;
+    }
+
+    /// <summary>
+    /// Spellings to search, most promising first: the script-native title the app
+    /// resolved, then the title Spotify reported.
+    /// </summary>
+    private static List<TrackMultiArtistMetadata> BuildSearchVariants(LyricsServiceRequest request)
+    {
+        var variants = new List<TrackMultiArtistMetadata>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void TryAdd(string? title, string? artists)
+        {
+            var normalizedTitle = title?.Trim();
+            if (string.IsNullOrWhiteSpace(normalizedTitle))
+            {
+                return;
+            }
+
+            var artistList = SplitArtists(artists ?? string.Empty);
+            var key = normalizedTitle + "\u0001" + string.Join("/", artistList);
+            if (!seen.Add(key))
+            {
+                return;
+            }
+
+            variants.Add(new TrackMultiArtistMetadata
+            {
+                Title = normalizedTitle,
+                Artists = artistList,
+                Album = request.Track.Album,
+                DurationMs = request.Track.DurationMs,
+            });
+        }
+
+        if (request.SearchVariants is { Count: > 0 } searchVariants)
+        {
+            foreach (var variant in searchVariants)
+            {
+                TryAdd(variant.Title, variant.Artists);
+            }
+        }
+
+        TryAdd(request.Track.Title, request.Track.Artists);
+        return variants;
     }
 
     private static async Task<LyricsData?> TryFetchSpotifyDirectAsync(TrackInfo track)

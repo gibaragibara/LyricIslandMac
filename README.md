@@ -29,6 +29,10 @@ LyricIslandMac is a macOS menu bar app that shows synced lyrics in a Dynamic Isl
 - Browser-based Spotify login with PKCE
 - Local lyrics resolution through `Lyricify-Lyrics-Helper`
 - Multi-source lyric lookup: Spotify, QQ Music, 网易云
+- Native-script title recovery: when Spotify reports a romanized CJK title
+  (e.g. `Yoru ni Kakeru` in the India market), the Japanese title 夜に駆ける is
+  looked up first — Apple's Japanese storefront, then Deezer — so QQ Music and
+  网易云 can still match the song
 
 ## Project Structure
 

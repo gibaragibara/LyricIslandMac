@@ -29,6 +29,9 @@ LyricIslandMac 是一个 macOS 菜单栏歌词应用，以类似 Dynamic Island 
 - 支持基于 PKCE 的 Spotify 浏览器登录
 - 通过 `Lyricify-Lyrics-Helper` 进行本地歌词解析与搜索
 - 支持多来源歌词：Spotify、QQ 音乐、网易云
+- 自动还原日文原名后再搜索：印度等市场的 Spotify 会把「夜に駆ける」显示成
+  `Yoru ni Kakeru`，应用会先在 Apple 日本区 / Deezer 查回原名，再去 QQ 音乐 /
+  网易云匹配同一首歌
 
 ## 项目结构
 

@@ -5,6 +5,9 @@ struct LyricsServiceRequest: Codable {
     var sources: [LyricsSource]
     var spotifyAccessToken: String?
     var spotifySpDc: String?
+    /// Additional title/artist spellings to search, most promising first. Empty
+    /// means "search `track` only", which keeps older helpers working.
+    var searchVariants: [TrackSearchVariant]? = nil
 }
 
 struct LyricsServiceResponse: Codable {
