@@ -43,6 +43,11 @@ actor TrackSearchResolver {
     /// duration window would happily hand back a different song by the same
     /// artist. Deezer also reports whole seconds, hence the sub-second slack.
     private static let deezerDurationToleranceMs = 700
+    /// Storefront search ranks by relevance, so only the first few entries can
+    /// be "the" song; deeper entries are other songs by the same artist.
+    private static let searchCandidateLimit = 2
+    /// The artist's top list is popularity-ranked, not query-ranked.
+    private static let artistTopCandidateLimit = 19
 
     init(session: URLSession = .shared) {
         self.session = session
@@ -73,27 +78,57 @@ actor TrackSearchResolver {
         return resolved
     }
 
+    /// What a provider told us about the title.
+    private enum ProviderOutcome {
+        /// A native-script title for the same recording.
+        case native(NativeTitleCandidate)
+        /// The provider already lists this exact title, so Spotify is not
+        /// romanizing anything and no search variant is needed.
+        case titleIsAlreadyNative
+        /// Nothing conclusive; ask the next provider.
+        case inconclusive
+    }
+
     /// Providers run in order and the first confident answer wins, so a resolved
     /// Japanese song costs one request and a western song falls through quietly.
     private func nativeVariant(for track: TrackInfo) async -> TrackSearchVariant? {
-        if let best = Self.bestCandidate(for: track, candidates: await iTunesCandidates(for: track)) {
-            return variant(for: track, from: best)
+        let itunes = await iTunesCandidates(for: track)
+        switch Self.outcome(for: track, candidates: itunes, maximumIndex: Self.searchCandidateLimit) {
+        case .native(let candidate):
+            return variant(for: track, from: candidate)
+        case .titleIsAlreadyNative:
+            return nil
+        case .inconclusive:
+            break
         }
-        if let best = Self.bestCandidate(
+
+        let deezer = await deezerSearchCandidates(for: track)
+        switch Self.outcome(
             for: track,
-            candidates: await deezerSearchCandidates(for: track),
+            candidates: deezer,
+            maximumIndex: Self.searchCandidateLimit,
             maximumDurationDifferenceMs: Self.deezerDurationToleranceMs
         ) {
-            return variant(for: track, from: best)
+        case .native(let candidate):
+            return variant(for: track, from: candidate)
+        case .titleIsAlreadyNative:
+            return nil
+        case .inconclusive:
+            break
         }
-        if let best = Self.bestCandidate(
+
+        let topTracks = await deezerArtistTopCandidates(for: track)
+        switch Self.outcome(
             for: track,
-            candidates: await deezerArtistTopCandidates(for: track),
+            candidates: topTracks,
+            maximumIndex: Self.artistTopCandidateLimit,
             maximumDurationDifferenceMs: Self.deezerDurationToleranceMs
         ) {
-            return variant(for: track, from: best)
+        case .native(let candidate):
+            return variant(for: track, from: candidate)
+        case .titleIsAlreadyNative, .inconclusive:
+            return nil
         }
-        return nil
     }
 
     private func variant(for track: TrackInfo, from candidate: NativeTitleCandidate) -> TrackSearchVariant {
@@ -230,6 +265,64 @@ actor TrackSearchResolver {
     }
 
     // MARK: - Candidate scoring
+
+    private nonisolated static func outcome(
+        for track: TrackInfo,
+        candidates: [NativeTitleCandidate],
+        maximumIndex: Int,
+        maximumDurationDifferenceMs: Int = 3_000
+    ) -> ProviderOutcome {
+        let considered = Array(candidates.prefix(maximumIndex + 1))
+        // The storefront's best hit can already be the title Spotify shows; then
+        // nothing is being romanized and guessing a "native" title would pick a
+        // different song by the same artist.
+        if confirmsExistingTitle(
+            for: track,
+            candidates: considered,
+            maximumDurationDifferenceMs: maximumDurationDifferenceMs
+        ) {
+            return .titleIsAlreadyNative
+        }
+        if let best = bestCandidate(
+            for: track,
+            candidates: considered,
+            maximumDurationDifferenceMs: maximumDurationDifferenceMs
+        ) {
+            return .native(best)
+        }
+        return .inconclusive
+    }
+
+    /// True when the storefront lists this very title at (about) this length, so
+    /// the title Spotify shows is already the native one. Without this check a
+    /// latin title like "arrow" would fall through to the artist's other songs
+    /// and pick a different track that merely has a similar length.
+    nonisolated static func confirmsExistingTitle(
+        for track: TrackInfo,
+        candidates: [NativeTitleCandidate],
+        maximumDurationDifferenceMs: Int = 3_000
+    ) -> Bool {
+        guard track.durationMs > 0, track.durationMs < maximumTrackDurationMs else {
+            return false
+        }
+        let requested = normalizedText(coreTitle(track.title))
+        guard !requested.isEmpty,
+              // Only the best hit counts: an exact title further down the list is
+              // just another release of the same song.
+              let candidate = candidates.first,
+              let candidateMs = candidate.durationMs,
+              candidateMs > 0,
+              abs(candidateMs - track.durationMs) <= maximumDurationDifferenceMs
+        else {
+            return false
+        }
+
+        let title = normalizedText(coreTitle(candidate.title))
+        guard !title.isEmpty else {
+            return false
+        }
+        return artistSimilarity(requested, title) >= 0.8
+    }
 
     /// Picks the storefront entry whose script-native title should replace the
     /// romanized one. Returns `nil` when nothing is trustworthy enough.

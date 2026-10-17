@@ -27,6 +27,19 @@ private let idolITunes = """
 }
 """
 
+private let arrowITunes = """
+{
+  "resultCount": 5,
+  "results": [
+    {"trackName": "arrow", "artistName": "トゲナシトゲアリ", "collectionName": "arrow", "trackTimeMillis": 188700},
+    {"trackName": "arrow (Instrumental)", "artistName": "トゲナシトゲアリ", "collectionName": "arrow", "trackTimeMillis": 188700},
+    {"trackName": "雑踏、僕らの街", "artistName": "トゲナシトゲアリ", "collectionName": "雑踏、僕らの街", "trackTimeMillis": 184200},
+    {"trackName": "視界の隅 朽ちる音 (新川崎(仮))", "artistName": "トゲナシトゲアリ", "collectionName": "視界の隅 朽ちる音", "trackTimeMillis": 188500},
+    {"trackName": "空白とカタルシス", "artistName": "トゲナシトゲアリ", "collectionName": "空白とカタルシス", "trackTimeMillis": 190300}
+  ]
+}
+"""
+
 private let latinOnlyITunes = """
 {
   "resultCount": 1,
@@ -168,6 +181,20 @@ private func deezerCandidates(_ json: String) -> [NativeTitleCandidate] {
     #expect(candidate == nil)
 }
 
+@Test func onlyTheTopStorefrontHitConfirmsTheExistingTitle() {
+    let track = makeTrack(title: "arrow", artists: "TOGENASHI TOGEARI", album: "arrow", durationMs: 188_738)
+    let candidates = iTunesCandidates("""
+    {
+      "results": [
+        {"trackName": "別の曲", "artistName": "トゲナシトゲアリ", "trackTimeMillis": 188700},
+        {"trackName": "arrow", "artistName": "トゲナシトゲアリ", "trackTimeMillis": 188700}
+      ]
+    }
+    """)
+
+    #expect(!TrackSearchResolver.confirmsExistingTitle(for: track, candidates: candidates))
+}
+
 @Test func deezerCandidateWithATightDurationWindowIsAccepted() {
     let candidate = TrackSearchResolver.bestCandidate(
         for: makeTrack(title: "Yoru ni Kakeru", durationMs: 261_013),
@@ -188,6 +215,16 @@ private func deezerCandidates(_ json: String) -> [NativeTitleCandidate] {
     )
 
     #expect(candidate == nil)
+}
+
+@Test func storefrontListingTheSameLatinTitleMeansNoVariantIsNeeded() {
+    // "arrow" is the official title; a same-artist song at 188.5s must not be
+    // mistaken for a native title just because it is written in Japanese.
+    let track = makeTrack(title: "arrow", artists: "TOGENASHI TOGEARI", album: "arrow", durationMs: 188_738)
+    let candidates = iTunesCandidates(arrowITunes)
+
+    #expect(TrackSearchResolver.confirmsExistingTitle(for: track, candidates: candidates))
+    #expect(!TrackSearchResolver.confirmsExistingTitle(for: makeTrack(title: "Yoru ni Kakeru"), candidates: iTunesCandidates(yoruITunes)))
 }
 
 @Test func coreTitleDropsBracketedQualifiers() {
@@ -309,6 +346,38 @@ struct TrackSearchResolverNetworkTests {
 
         #expect(variants.map(\.title) == ["アイドル", "Idol"])
         #expect(variants.first?.artists == "YOASOBI")
+    }
+
+    @Test func keepsTheSpotifyTitleWhenTheStoreAlreadyListsIt() async {
+        let log = RequestLog()
+        let session = makeStubbedSession(log: log) { url in
+            if url.host == "itunes.apple.com" {
+                return (200, Data(arrowITunes.utf8))
+            }
+            return (404, Data())
+        }
+        let resolver = TrackSearchResolver(session: session)
+        let track = makeTrack(title: "arrow", artists: "TOGENASHI TOGEARI", album: "arrow", durationMs: 188_738)
+
+        let variants = await resolver.variants(for: track)
+
+        #expect(variants == [TrackSearchVariant(title: "arrow", artists: "TOGENASHI TOGEARI")])
+        // The answer is conclusive, so Deezer is never asked.
+        #expect(log.count == 1)
+    }
+
+    @Test func prefersTheNativeTitleEvenWhenTheStoreAlsoListsTheLatinOne() async {
+        let session = makeStubbedSession { url in
+            if url.host == "itunes.apple.com" {
+                return (200, Data(idolITunes.utf8))
+            }
+            return (404, Data())
+        }
+        let resolver = TrackSearchResolver(session: session)
+
+        let variants = await resolver.variants(for: makeTrack(title: "Idol", album: "アイドル", durationMs: 213_000))
+
+        #expect(variants.map(\.title) == ["アイドル", "Idol"])
     }
 
     @Test func skipsTheNetworkForNativeTitles() async {
