@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="LyricIsland.LyricsService.Tests" />
     <ProjectReference Include="../vendor/Lyricify.Lyrics.Helper/Lyricify.Lyrics.Helper.csproj" />
   </ItemGroup>
 </Project>

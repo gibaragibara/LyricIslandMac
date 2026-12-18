@@ -89,8 +89,8 @@ public static class LyricProviderFacade
         var matches = new List<SourceMatch>();
         foreach (var variant in variants)
         {
-            var result = await searcher.SearchForResult(variant, MinimumMatchType);
-            if (result?.MatchType is not { } matchType || matchType < MinimumMatchType)
+            var result = await FindMatchAsync(searcher, variant);
+            if (result?.MatchType is not { } matchType)
             {
                 continue;
             }
@@ -120,6 +120,40 @@ public static class LyricProviderFacade
         }
 
         return null;
+    }
+
+    internal static async Task<ISearchResult?> FindMatchAsync(
+        ISearcher searcher,
+        TrackMultiArtistMetadata variant
+    )
+    {
+        // Artist and duration alone can clear the aggregate score threshold.
+        // Check the title independently, including candidates below the first hit.
+        ISearchResult? BestMatch(IEnumerable<ISearchResult> results) =>
+            results.FirstOrDefault(result =>
+                result.MatchType >= MinimumMatchType &&
+                CompareHelper.CompareName(variant.Title, result.Title) is not (null or CompareHelper.NameMatchType.NoMatch));
+
+        var match = BestMatch(await searcher.SearchForResults(variant));
+        if (match is null && variant.Artists.Count > 1)
+        {
+            // A guest credit may use a different script in the catalog. Narrow
+            // the query without changing the original track or display credits.
+            var primary = new TrackMultiArtistMetadata
+            {
+                Title = variant.Title,
+                Artists = [variant.Artists[0]],
+                Album = variant.Album,
+                DurationMs = variant.DurationMs,
+            };
+            match = BestMatch(await searcher.SearchForResults(primary));
+        }
+
+        // The catalog searchers can retry without the album. Spotify ignores
+        // fullSearch, so repeating its request would return the same candidates.
+        return match ?? (searcher is Searcher
+            ? BestMatch(await searcher.SearchForResults(variant, fullSearch: true))
+            : null);
     }
 
     /// <summary>
